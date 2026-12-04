@@ -1,3 +1,6 @@
 core
 core.*
 build/
+
+# seedream 工具日志
+.seedream/

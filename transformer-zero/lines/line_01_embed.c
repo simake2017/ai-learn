@@ -1,5 +1,5 @@
 /* =============================================================================
- * line_embed.c - 学习线：token id 怎么变成向量（embedding 机制）
+ * line_01_embed.c - 学习线：token id 怎么变成向量（embedding 机制）
  *
  * 📚 这条线贯穿的竖线（gpt_forward Step 1，model.c）：
  *

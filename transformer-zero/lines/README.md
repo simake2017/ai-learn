@@ -32,15 +32,18 @@ x ──LN──▶ ln1 ──matmul(W_QKV)──▶ qkv ──attention──�
 **主线例子**：vocab=2 的 abab 续写（规则 a→b, b→a），1032 参数的最小 GPT。
 从机制到训练到验证，七条线走完一个模型的全生命周期。
 
-| 顺序 | 线名 | 类型 | 贯穿的竖线 | 案例与看点 |
-|------|------|------|-----------|-----------|
-| 1 | `embed` | 机制线 | token id → wte/wpe → x | 4 词小世界：词的身份卡(wte) + 座次(wpe) 如何相加；同词不同位，x 不同 |
-| 2 | `ln_attn` | 机制线 | LN → QKV → 注意力 → 投影 → 残差 | 手工构造「小猫 追 它」代词消解：「它」以 0.894 权重指回「小猫」 |
-| 3 | `multi_head` | 机制线 | QKV → 2 头拆分/并行/拼接 → W_proj 混合 | 头0「自扫门前雪」看自己，头1「朝拜句首」；W_proj 把两份看法叠加确认 |
-| 4 | `causal_mask` | 机制线 | attention 内部的 t2<=t 循环 | 掩码 vs 双向同场对比：位置 0 被「还没出生的未来」污染；掩码防泄题 |
-| 5 | `tiny_train` | 训练线 | forward → 数值梯度 → AdamW → 更新 | abab 现场训练：loss 0.693→0.03，8 位置预测全对（约 40 秒） |
-| 6 | `trained_attn` | 验证线 | 解剖训练好的模型 | 意外发现：注意力退化为历史平均池化，奇偶规则藏在 wpe（相邻位置余弦 ≈ -0.95） |
-| 7 | `generate` | 验证线 | 自回归生成闭环 | seed a→abab..., seed b→baba...：同一套权重展开两种序列（约 40 秒） |
+| 顺序 | 文件 | 线名 | 类型 | 贯穿的竖线 | 案例与看点 |
+|------|------|------|------|-----------|-----------|
+| 1 | `line_01_embed.c` | `embed` | 机制线 | token id → wte/wpe → x | 4 词小世界：词的身份卡(wte) + 座次(wpe) 如何相加；同词不同位，x 不同 |
+| 2 | `line_02_ln_attn.c` | `ln_attn` | 机制线 | LN → QKV → 注意力 → 投影 → 残差 | 手工构造「小猫 追 它」代词消解：「它」以 0.894 权重指回「小猫」 |
+| 3 | `line_03_multi_head.c` | `multi_head` | 机制线 | QKV → 2 头拆分/并行/拼接 → W_proj 混合 | 头0「自扫门前雪」看自己，头1「朝拜句首」；W_proj 把两份看法叠加确认 |
+| 4 | `line_04_causal_mask.c` | `causal_mask` | 机制线 | attention 内部的 t2<=t 循环 | 掩码 vs 双向同场对比：位置 0 被「还没出生的未来」污染；掩码防泄题 |
+| 5 | `line_05_tiny_train.c` | `tiny_train` | 训练线 | forward → 数值梯度 → AdamW → 更新 | abab 现场训练：loss 0.693→0.03，8 位置预测全对（约 40 秒） |
+| 6 | `line_06_trained_attn.c` | `trained_attn` | 验证线 | 解剖训练好的模型 | 意外发现：注意力退化为历史平均池化，奇偶规则藏在 wpe（相邻位置余弦 ≈ -0.95） |
+| 7 | `line_07_generate.c` | `generate` | 验证线 | 自回归生成闭环 | seed a→abab..., seed b→baba...：同一套权重展开两种序列（约 40 秒） |
+
+> **序号 = 阅读顺序，写在文件名里（和 `test/test_01_…test_12_…` 同一套约定）**：
+> 目录里 `ls` 出来的顺序就是推荐读的顺序，看 `1-4` 会机制，看 `5` 会训练，看 `6-7` 验证。
 
 读法：**机制线**（1-4）讲零件怎么转，**训练线**（5）讲零件怎么变聪明，
 **验证线**（6-7）讲变聪明之后零件变成了什么样。
@@ -63,7 +66,7 @@ LINE_QUIET=1 ./build/lines_all all   # 安静模式：只有校验失败才打�
 
 ## 五、怎么新增一条线
 
-1. 写 `lines/line_xxx.c`，导出一个入口：
+1. 写 `lines/line_NN_xxx.c`（`NN` 取下一个序号，接在现有最大号后面），导出一个入口：
 
 ```c
 #include "../c/transformer.h"
@@ -78,8 +81,8 @@ int line_xxx_run(LineCtx* ctx) {
 }
 ```
 
-2. 在 `lines/lines_registry.c` 的表里加一行 `{"xxx", "一句话说明", line_xxx_run}`；
-3. 在 `CMakeLists.txt` 的 `LINE_SOURCES` 里加 `lines/line_xxx.c`。
+2. 在 `lines/lines_registry.c` 的表里加一行 `{"xxx", "一句话说明", line_xxx_run}`（**表序 = 阅读序**，别插队）；
+3. 在 `CMakeLists.txt` 的 `LINE_SOURCES` 里加 `lines/line_NN_xxx.c`。
    `lines_all` 自动获得 `list / xxx / all` 三个入口，无需改其它文件。
 
 ## 六、harness API 速查（lines/_shared/line.h）

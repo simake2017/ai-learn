@@ -33,9 +33,10 @@ static int run_one(const LineDef* def) {
 
 int main(int argc, char** argv) {
     if (argc < 2 || strcmp(argv[1], "list") == 0 || strcmp(argv[1], "help") == 0) {
-        printf("学习线列表（用法: ./lines_all <名字> | all | list）:\n\n");
+        printf("学习线列表（用法: ./lines_all <名字> | all | list）:\n");
+        printf("按序号读：1-4 机制线（纯前向）→ 5 训练线 → 6-7 验证线\n\n");
         for (int i = 0; i < g_line_count; i++) {
-            printf("  %-12s %s\n", g_line_registry[i].name, g_line_registry[i].title);
+            printf("  %d. %-13s %s\n", i + 1, g_line_registry[i].name, g_line_registry[i].title);
         }
         printf("\n提示: LINE_QUIET=1 安静模式，只有校验失败才打印\n");
         return 0;
