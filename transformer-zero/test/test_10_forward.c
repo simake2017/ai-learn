@@ -36,6 +36,7 @@ int main() {
     printf("--- 构建小模型 ---\n\n");
 
     GPT model;
+    memset(&model, 0, sizeof(model));   /* bwd_memory/acts_memory 必须从 0 起，否则 gpt_free 释放野指针 */
     model.config.vocab_size = 10;
     model.config.block_size = 8;
     model.config.n_layer = 1;
@@ -66,10 +67,10 @@ int main() {
     model.batch_size = B;
     model.seq_len = T;
 
-    int act_sizes[13] = {0};
+    int act_sizes[NUM_ACTIVATION_TENSORS] = {0};
     fill_in_activation_sizes(act_sizes, model.config, B, T);
     int num_acts = 0;
-    for (int i = 0; i < 13; i++) num_acts += act_sizes[i];
+    for (int i = 0; i < NUM_ACTIVATION_TENSORS; i++) num_acts += act_sizes[i];
     model.num_activations = num_acts;
     model.acts_memory = malloc_and_set_activations(&model.acts, act_sizes);
 

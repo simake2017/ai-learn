@@ -44,8 +44,12 @@ void dataloader_next_batch(DataLoader* loader) {
     int B = loader->B;
     int T = loader->T;
 
-    if (loader->current_idx + B * T + 1 > loader->num_batches * B * T) {
-        loader->current_idx = 0;  // 重头开始
+    /* ★ current_idx 是**批号**，num_batches 也是批数，两者直接比。
+     *   旧代码写成 current_idx + B*T + 1 > num_batches * B*T（批号比 token 数），
+     *   条件永远不成立，语料跑完一批不回头、直接越界读 —— 小语料（问答 481 批，
+     *   旧条件要 6 万多批才触发）训练到 481 步就 segfault。 */
+    if (loader->current_idx >= loader->num_batches) {
+        loader->current_idx = 0;  // 语料跑完，重头开始
     }
 
     int offset = loader->current_idx * B * T;

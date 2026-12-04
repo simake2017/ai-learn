@@ -12,6 +12,17 @@ void line_ctx_init(LineCtx* ctx, const char* name) {
     ctx->pass = ctx->fail = ctx->total = 0;
 }
 
+int line_run_standalone(const char* name, int (*run)(LineCtx* ctx)) {
+    LineCtx ctx;
+    line_ctx_init(&ctx, name);
+    if (!ctx.quiet) {
+        printf(LN_CYAN LN_BOLD "╔══════════════════════════════════════════╗\n" LN_RESET);
+        printf(LN_CYAN LN_BOLD "║  线: %-33s║\n" LN_RESET, name);
+        printf(LN_CYAN LN_BOLD "╚══════════════════════════════════════════╝\n" LN_RESET);
+    }
+    return run(&ctx);
+}
+
 void line_hop(LineCtx* ctx, const char* fmt, ...) {
     if (ctx->quiet) return;
     ctx->hop++;

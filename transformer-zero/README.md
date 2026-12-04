@@ -28,14 +28,18 @@ transformer-zero/
 │   ├── attention.c          # 多头因果 Attention
 │   ├── model.c              # 完整 GPT forward
 │   ├── dataloader.c         # 数据加载器
-│   ├── autodiff.c           # 数值微分算梯度
+│   ├── autodiff.c           # 数值微分（保留作梯度对拍 oracle）
+│   ├── backward.c           # ★ 解析梯度：全部算子的反向 + gpt_backward
 │   ├── optimizer.c          # AdamW
-│   └── main.c               # 训练 + 推理入口
+│   ├── sanguo.c             # ★ 三国全流程：一键建语料 → 预训练 → 微调 → 交互对话
+│   ├── sanguo_corpus.c      # ★ 三国语料预处理（纯 C，在程序里现场建 bin）
+│   └── main.c               # 莎士比亚 demo 入口（数值梯度，仅作对照）
 ├── python/                  # Python 胶水
 │   ├── train.py             # 一键训练
+│   ├── prepare_sanguo.py    # 早期 Python 版预处理（已被 sanguo_corpus.c 取代，留作对照）
 │   ├── visualize.py         # 画 loss + attention
 │   └── inference_demo.py    # "我喜欢苹果" 演示
-├── data/                    # tinyshakespeare
+├── data/                    # tinyshakespeare + sanguo/（三国语料与问答对）
 ├── docs/                    # 8 篇教学文档（建议先读！）
 │   ├── 01-OVERVIEW.md
 │   ├── 02-EMBEDDING.md
@@ -61,12 +65,31 @@ bash build.sh
 # 2. 测试模型结构（小模型过拟合测试）
 ./build/transformer overfit
 
-# 3. 训练（CPU fp32，~600K 参数，要跑很久）
-./build/transformer train
+# 3. 三国演义全流程 —— 一条命令，从源码自举
+./build/sanguo                        # 缺语料就建、缺 checkpoint 就训，然后进问答
+#   首次约 110 秒（预训练 35s + 微调 72s），之后直接进问答
 
-# 4. 推理
-./build/transformer generate
+# 想拆开看每一步：
+./build/sanguo prep                   # 只建语料（纯 C，不需要 Python）
+./build/sanguo pretrain 3000          # 全文预训练 → data/sanguo/base.bin  ~35 秒
+./build/sanguo finetune 6000          # 问答对微调 → data/sanguo/model.bin ~72 秒
+./build/sanguo selftest               # 8 条固定样例自检
+./build/sanguo chat                   # 交互：问> 关羽的义兄是谁
+./build/sanguo train                  # 强制重建语料 + 重训 + 进问答
+
+# 4. 莎士比亚老流程（数值梯度，仅作对照，很慢）
+./build/transformer demo
 ```
+
+### 在 CLion 里点一下就跑
+
+- **每条学习线**：打开 `lines/line_NN_*.c`，点 `main` 旁的绿箭头。每条线是独立 CMake
+  目标（`line_01_embed` …，7 条均已注册进 CTest）；`./build/lines_all <名字>` 是等价的
+  多进程派发器。
+- **三国问答**：打开 `c/sanguo.c`，点 `main` 旁的绿箭头。不带参数运行 = 一键自举：
+  缺语料就从 `data/sanguo/raw.txt` + `qa_pairs.txt` 现场生成，缺 checkpoint 就预训练 +
+  微调，然后直接进 `问>` 交互。程序会自己把工作目录切到项目根（找 `data/sanguo/raw.txt`
+  为准），所以 CLion 默认的 `build/` 工作目录也能跑。
 
 ## 📚 学习路径
 
@@ -107,17 +130,24 @@ bash build.sh
 | 语言 | **C + Python 胶水** | C 看底层，Python 看图 |
 | Token | **字符级** | vocab=65，最简 |
 | 数据 | **tinyshakespeare** | 1MB，训练快 |
-| 反向 | **数值微分** | 最容易理解"梯度" |
+| 反向 | **解析梯度**（+ 数值梯度对拍） | 快两个数量级，且可被数值梯度验证 |
 | 优化器 | **AdamW** | 工业标配 |
 | 规模 | vocab=65, embd=128, 6 层 | CPU 可训练 |
 
 ## ⚠️ 已知限制
 
-1. **数值微分极慢**：120万参数 × 2 次 forward = 每步 ~5分钟
-   - 教学用小模型（28K 参数）：~5秒/步
-   - 想要"真实训练"：用 nanoGPT
-2. **中文不支持**：训练数据是英文 Shakespeare
-3. **没有 KV Cache**：推理时每次重算整段 forward
+1. **数值微分极慢**：120 万参数 × 2 次 forward = 每步数分钟
+   - 另有解析梯度 `c/backward.c`（`test_13_backward` 与数值梯度对拍通过），
+     三国模型 5.9 万参数约 12 ms/步
+2. **中文只做到"记忆式问答"**：三国模型对 147 条训练问答对 **147/147 全对**（6000 步
+   微调，损失 0.19），但没背过的问题会答错 —— 例：问「谁是卧龙」答「孙权」（置信度
+   0.94），训练集里只有「谁被称为卧龙」。
+   - ★ 关键设计：问答对必须**铺满 32 token 的训练窗**（`c/sanguo_corpus.c`）。早先按
+     字节流任意错位喂，同一句话的「答：」会落在位置 0..20 各处，位置编码把一个模式
+     摊成十几种形态，训 12000 步仍有答错的；对齐后 6000 步就全背下来
+3. **词表 1024**：覆盖正文 91.75%，生僻字归 `<unk>`
+4. **没有 KV Cache**：推理时每次重算整段 forward
+5. **问答不是推理**：它是在背 `问：…答：…` 的配对，不是理解三国
 
 ## 🤔 关于"我喜欢苹果，它真好吃"
 
@@ -129,11 +159,18 @@ bash build.sh
 3. 更大模型（>10M 参数）
 4. 长时间训练（小时级）
 
-**更简单的方案**：用 HuggingFace：
-```python
-from transformers import GPT2LMHeadModel
-model = GPT2LMHeadModel.from_pretrained("gpt2")
+**现在的做法（已落地）**：
+
+```bash
+./build/sanguo chat
+问> 关羽的义兄是谁
+答：刘备。   [首字置信度 1.00]
 ```
+
+它是字符级中文（三国演义 60 万字 + 147 条问答对微调）的最小演示，
+**能答学过的问法，不能推理没学过的问题** —— 置信度低于 0.6 时通常就是没学过。
+
+真要做开放域问答，仍然建议用预训练模型（HuggingFace）。
 
 ## 📊 与其他项目对比
 

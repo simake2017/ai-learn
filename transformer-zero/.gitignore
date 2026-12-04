@@ -4,3 +4,8 @@ build/
 
 # seedream 工具日志
 .seedream/
+
+# 三国生成的语料与 checkpoint：raw.txt / qa_pairs.txt 是源，其余由 sanguo 程序现场生成
+data/sanguo/*.bin
+data/sanguo/*.bin.vocab
+data/sanguo/meta.txt

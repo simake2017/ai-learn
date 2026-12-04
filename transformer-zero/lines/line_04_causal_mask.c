@@ -91,3 +91,12 @@ int line_causal_mask_run(LineCtx* ctx) {
 
     return line_summary(ctx);
 }
+
+
+/* ① 独立入口：CLion 里点 main 旁的绿箭头就单跑这一条线，不必配 Program arguments。
+ * ② 合集入口在 lines_main.c（派发器，按名字 exec 本二进制），与本 main 互不感知。
+ * ③ ★ main 必须**无条件**存在：套 #ifdef 时，CLion 若挑中宏关闭的那个目标上下文，
+ *    整段就成了预处理掉的灰代码、绿箭头一个都不出现（myos 的 CMakeLists 记过此坑）。
+ *    为此本文件只属于一个 CMake 目标 line_NN_xxx，不参与 lines_all 的链接。
+ * ④ ./build/line_04_causal_mask 与 ./build/lines_all causal_mask 输出逐字节相同，退出码同为失败 check 数。 */
+int main(void) { return line_run_standalone("causal_mask", line_causal_mask_run); }

@@ -133,15 +133,14 @@ float* malloc_grads(Grads* grads, int *param_sizes) {
 }
 
 void zero_grads(Grads* grads, int n) {
-    if (grads == NULL) return;
-    // 简化：通过 grads->wte 等指针访问，假设都在一片连续内存里
-    // 实际上 grads_memory 才是连续内存
-    // 此函数只是占位
+    if (grads == NULL || grads->wte == NULL) return;
+    /* 16 类梯度共用 malloc_grads 里的一片连续内存，wte 是首地址（偏移 0），
+     * 所以从 wte 起 memset n 个 float 就等于清零整片 Grads。
+     * ★ 不能只清某一类：解析梯度是累加写的（wte 同时收输出头与词嵌入两份）。 */
+    memset(grads->wte, 0, (size_t)n * sizeof(float));
 }
 
 /* === 激活分配 === */
-#define NUM_ACTIVATION_TENSORS 13
-
 void fill_in_activation_sizes(int *act_sizes, Config config, int B, int T) {
     int V = config.vocab_size;
     int C = config.n_embd;
@@ -157,11 +156,14 @@ void fill_in_activation_sizes(int *act_sizes, Config config, int B, int T) {
     act_sizes[6]  = L * B * T * 3 * C;    // qkv
     act_sizes[7]  = L * B * NH * T * T;   // preatt
     act_sizes[8]  = L * B * NH * T * T;   // att
-    act_sizes[9]  = L * B * T * C;        // att_out
+    act_sizes[9]  = L * B * T * C;        // att_out（proj 之后）
     act_sizes[10] = L * B * T * C;        // residual2
     act_sizes[11] = L * B * T * C;        // ln2
-    act_sizes[12] = L * B * T * 4 * C;    // fch
-    // fch_gelu, fcproj, lnf 简化：不单独存储，复用内存
+    act_sizes[12] = L * B * T * 4 * C;    // fch（GELU 之前）
+    act_sizes[13] = L * B * T * 4 * C;    // fch_gelu（GELU 之后，单独存）
+    act_sizes[14] = L * B * T * C;        // att_raw（proj 之前的注意力输出）
+    act_sizes[15] = (L + 1) * B * T * C;  // x_hist（每层输入 + 最后一层输出）
+    // lnf 简化：最终 LN 原地写 x，反向用 x_hist[L] 取输入
 }
 
 float* malloc_and_set_activations(Activations* acts, int *act_sizes) {
@@ -178,6 +180,7 @@ float* malloc_and_set_activations(Activations* acts, int *act_sizes) {
         &acts->tok_emb,
         &acts->ln1, &acts->qkv, &acts->preatt, &acts->att,
         &acts->att_out, &acts->residual2, &acts->ln2, &acts->fch,
+        &acts->fch_gelu, &acts->att_raw, &acts->x_hist,
     };
 
     float* cur = mem;
@@ -186,9 +189,7 @@ float* malloc_and_set_activations(Activations* acts, int *act_sizes) {
         cur += act_sizes[i];
     }
 
-    // fch_gelu 和 fcproj 复用 fch 的一部分（简化）
-    acts->fch_gelu = acts->fch;
-    acts->fcproj = acts->fch;  // 同样内存，用完 fch_gelu 后可以覆盖
+    acts->fcproj = acts->fch_gelu;  // 未单独分配，别名到同类形状的缓冲区
 
     return mem;
 }
@@ -231,23 +232,27 @@ static void block_forward(GPT* model, int l, int B, int T, int C, int NH) {
     float* l_qkv      = a->qkv      + l * B * T * 3 * C;
     float* l_preatt   = a->preatt   + l * B * NH * T * T;
     float* l_att      = a->att      + l * B * NH * T * T;
+    float* l_att_raw  = a->att_raw  + l * B * T * C;
     float* l_att_out  = a->att_out  + l * B * T * C;
     float* l_residual2= a->residual2+ l * B * T * C;
     float* l_ln2      = a->ln2      + l * B * T * C;
     float* l_fch      = a->fch      + l * B * T * 4 * C;
+    float* l_fch_gelu = a->fch_gelu + l * B * T * 4 * C;
 
     // ===== 子层 1: Attention =====
     layernorm_forward(l_ln1, l_x, l_ln1w, l_ln1b, B, T, C);
     matmul_forward(l_qkv, l_ln1, l_qkvw, l_qkvb, B, T, C, 3 * C);
-    attention_forward(l_att_out, l_preatt, l_att, l_qkv, B, T, C, NH);
-    matmul_forward(l_att_out, l_att_out, l_projw, l_projb, B, T, C, C);
+    attention_forward(l_att_raw, l_preatt, l_att, l_qkv, B, T, C, NH);
+    // 投影单独写到 att_out：att_raw 要留给反向算 dW_proj/dQKV，
+    // 原地覆盖就会丢掉 matmul 的输入（这是数值梯度版不需要、解析梯度版必需的一份快照）
+    matmul_forward(l_att_out, l_att_raw, l_projw, l_projb, B, T, C, C);
     residual_forward(l_residual2, l_x, l_att_out, B * T * C);
 
     // ===== 子层 2: MLP =====
     layernorm_forward(l_ln2, l_residual2, l_ln2w, l_ln2b, B, T, C);
     matmul_forward(l_fch, l_ln2, l_fcw, l_fcb, B, T, C, 4 * C);
-    gelu_forward(l_fch, l_fch, B * T * 4 * C);  // in-place GELU
-    matmul_forward(l_x, l_fch, l_fcprojw, l_fcprojb, B, T, 4 * C, C);
+    gelu_forward(l_fch_gelu, l_fch, B * T * 4 * C);  // 不再原地：fch 要留给 GELU 反向
+    matmul_forward(l_x, l_fch_gelu, l_fcprojw, l_fcprojb, B, T, 4 * C, C);
     residual_forward(l_x, l_residual2, l_x, B * T * C);
 }
 
@@ -267,9 +272,13 @@ void gpt_forward(GPT* model, const int* inputs, const int* targets) {
     memcpy(model->acts.x, model->acts.tok_emb, B * T * C * sizeof(float));
 
     // Step 2: n_layer 个 Block
+    // ★ 进每层前把 x 抄进 x_hist[l]：层内 x 被原地改写，反向要的是「进层时」的输入。
     for (int l = 0; l < L; l++) {
+        memcpy(model->acts.x_hist + l * B * T * C, model->acts.x, B * T * C * sizeof(float));
         block_forward(model, l, B, T, C, NH);
     }
+    // 最后一层输出也存一份：最终 LN 原地写 x，反向靠这份快照拿输入
+    memcpy(model->acts.x_hist + L * B * T * C, model->acts.x, B * T * C * sizeof(float));
 
     // Step 3: Final LayerNorm（用 lnfw, lnfb）
     layernorm_forward(model->acts.x, model->acts.x,
@@ -312,10 +321,40 @@ void config_small(Config* c) {
     c->n_embd = 32;
 }
 
-void gpt_build_from_checkpoint(GPT* model, const char* checkpoint_path) {
-    config_init(&model->config);
+/* ① 定位
+ *    checkpoint 文件 = 8 字节魔数 + 5 个结构字段 + 参数总数 + 裸 float 参数。
+ *    「存下来」和「读回来」必须能独立成对：读端不靠猜，文件自己说清楚模型长什么样。
+ *
+ * ② 源码锚点
+ *    本文件 :315 gpt_build_from_checkpoint / :354 gpt_save_checkpoint（旧版只写裸参数）
+ *    c/main.c:44/105 train 与 generate 都走这两个函数。
+ *
+ * ③ 动机（旧格式为什么等于「训练出来的模型没法用」）
+ *    参数总量由 vocab/block/layer/head/embd 五个数决定，旧文件一个都不存，
+ *    读端只能硬编码 config_init(65/64/6/4/128)。于是任何非默认结构的模型
+ *    （包括 lines/ 里的 1040 参数小模型）存下来都读不回来 —— 这就是
+ *    「训完不知道怎么用」的根因。带上结构头之后，读端从文件里恢复 Config。
+ *    旧文件（无魔数）按 config_init 兜底并告警，不静默当成成功。
+ *
+ * ④ demo（本仓库实测）
+ *    line_08_coref 训完存 data/coref.bin：V=14 T=14 L=1 NH=2 C=8，params=1112
+ *    → 另起一个 GPT 从该文件恢复，同一句「它是 ___」答案仍是「小猫」
+ *    main.c: train 存的 data/trained.bin 现在 generate 能按文件里的结构加载。
+ */
+typedef struct {
+    char magic[8];        /* "MGPT0001" */
+    int vocab_size;
+    int block_size;
+    int n_layer;
+    int n_head;
+    int n_embd;
+    int num_params;       /* 后续 float 的个数，用来校验文件是否完整 */
+} CkptHeader;
 
-    // 分配参数
+static const char CKPT_MAGIC[8] = {'M','G','P','T','0','0','0','1'};
+
+/* 按 Config 分配参数区与优化器状态；激活由调用方按实际 B/T 再分配。 */
+static void alloc_model_memory(GPT* model) {
     int param_sizes[NUM_PER_TENSORS];
     fill_in_parameter_sizes(param_sizes, model->config);
 
@@ -327,27 +366,67 @@ void gpt_build_from_checkpoint(GPT* model, const char* checkpoint_path) {
     model->grads_memory = malloc_grads(&model->grads, param_sizes);
     model->m_memory = (float*)calloc(model->num_parameters, sizeof(float));
     model->v_memory = (float*)calloc(model->num_parameters, sizeof(float));
+    model->acts_memory = NULL;
 
-    // 分配激活（懒分配：在第一次 forward 时）
     int act_sizes[NUM_ACTIVATION_TENSORS] = {0};
-    fill_in_activation_sizes(act_sizes, model->config, 1, 1);  // 占位
+    fill_in_activation_sizes(act_sizes, model->config, 1, 1);  // 占位，调用方按 B/T 重算
     int total_acts = 0;
     for (int i = 0; i < NUM_ACTIVATION_TENSORS; i++) total_acts += act_sizes[i];
     model->num_activations = total_acts;
 
-    // 初始化参数
     init_params(model);
+}
 
-    // 加载权重（如果文件存在）
-    if (checkpoint_path != NULL) {
-        FILE* f = fopen(checkpoint_path, "rb");
-        if (f) {
-            fread(model->params_memory, sizeof(float), model->num_parameters, f);
-            fclose(f);
-            printf("Loaded checkpoint: %s\n", checkpoint_path);
+/* 按给定 Config 从零构建（训练新模型时用；gpt_build_from_checkpoint 则是从文件恢复）。 */
+void gpt_build_with_config(GPT* model, Config cfg) {
+    memset(model, 0, sizeof(*model));
+    model->config = cfg;
+    alloc_model_memory(model);
+}
+
+void gpt_build_from_checkpoint(GPT* model, const char* checkpoint_path) {
+    memset(model, 0, sizeof(*model));
+    config_init(&model->config);
+
+    FILE* f = (checkpoint_path != NULL) ? fopen(checkpoint_path, "rb") : NULL;
+    CkptHeader h;
+    int have_header = 0;
+
+    if (f != NULL) {
+        if (fread(&h, sizeof(h), 1, f) == 1 && memcmp(h.magic, CKPT_MAGIC, 8) == 0) {
+            model->config.vocab_size = h.vocab_size;
+            model->config.block_size = h.block_size;
+            model->config.n_layer    = h.n_layer;
+            model->config.n_head     = h.n_head;
+            model->config.n_embd     = h.n_embd;
+            have_header = 1;
         } else {
-            printf("No checkpoint found, using random init\n");
+            /* 旧格式：只有裸参数。结构只能是 config_init，且文件得从头重读 */
+            fprintf(stderr,
+                    "警告: %s 没有结构头（旧格式），按默认结构 %d/%d/%d/%d/%d 读取\n",
+                    checkpoint_path, model->config.vocab_size, model->config.block_size,
+                    model->config.n_layer, model->config.n_head, model->config.n_embd);
+            rewind(f);
         }
+    }
+
+    alloc_model_memory(model);
+
+    if (f != NULL) {
+        size_t n = fread(model->params_memory, sizeof(float), model->num_parameters, f);
+        fclose(f);
+        if ((int)n != model->num_parameters || (have_header && h.num_params != model->num_parameters)) {
+            fprintf(stderr, "警告: %s 参数个数不符（读到 %zu，应为 %d），保留随机初始化\n",
+                    checkpoint_path, n, model->num_parameters);
+            init_params(model);
+        } else {
+            printf("Loaded checkpoint: %s (V=%d T=%d L=%d NH=%d C=%d, %d params)\n",
+                   checkpoint_path, model->config.vocab_size, model->config.block_size,
+                   model->config.n_layer, model->config.n_head, model->config.n_embd,
+                   model->num_parameters);
+        }
+    } else {
+        printf("No checkpoint found, using random init\n");
     }
 }
 
@@ -357,9 +436,20 @@ void gpt_save_checkpoint(GPT* model, const char* path_path) {
         fprintf(stderr, "Cannot save to %s\n", path_path);
         return;
     }
+    CkptHeader h;
+    memcpy(h.magic, CKPT_MAGIC, 8);
+    h.vocab_size = model->config.vocab_size;
+    h.block_size = model->config.block_size;
+    h.n_layer    = model->config.n_layer;
+    h.n_head     = model->config.n_head;
+    h.n_embd     = model->config.n_embd;
+    h.num_params = model->num_parameters;
+
+    fwrite(&h, sizeof(h), 1, f);
     fwrite(model->params_memory, sizeof(float), model->num_parameters, f);
     fclose(f);
-    printf("Saved checkpoint: %s\n", path_path);
+    printf("Saved checkpoint: %s (V=%d T=%d L=%d NH=%d C=%d, %d params)\n",
+           path_path, h.vocab_size, h.block_size, h.n_layer, h.n_head, h.n_embd, h.num_params);
 }
 
 void gpt_free(GPT* model) {
@@ -367,5 +457,6 @@ void gpt_free(GPT* model) {
     free(model->grads_memory);
     free(model->m_memory);
     free(model->v_memory);
+    if (model->bwd_memory) free(model->bwd_memory);
     if (model->acts_memory) free(model->acts_memory);
 }

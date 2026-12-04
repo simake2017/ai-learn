@@ -47,15 +47,24 @@ typedef struct {
     int pass, fail, total;  // check 计数
 } LineCtx;
 
-/* === 注册表条目（每条线文件导出一个 run 函数） === */
+/* === 注册表条目（只存名字，不存函数指针） ===
+ * 为什么不是函数指针：每条线现在编成**独立可执行体**（CLion 里点 main 旁绿箭头就能跑），
+ * 合集入口 lines_all 只负责按名字 exec 对应二进制。存函数指针就得把七条线的
+ * 代码重新链进 lines_all —— 那样一个 .c 同时属于两个 CMake 目标，CLion 会自选
+ * 一个当解析上下文，选错就看不到绿箭头（myos 踩过同一个坑）。
+ * 代价：新增一条线要在这个表里加一行，与原先一致。 */
 typedef struct {
     const char* name;    // 命令行名字: ./lines_all <name>
+    const char* exe;     // 独立可执行体名: line_01_embed（与源文件同名）
     const char* title;   // 一句话说明这条线贯穿了什么
-    int (*run)(LineCtx* ctx);
 } LineDef;
 
 /* === 生命周期 === */
 void line_ctx_init(LineCtx* ctx, const char* name);
+
+/* === 独立运行入口（每条线文件末尾的 main 都调它） ===
+ * 打印与 lines_all 一致的线头，跑完返回失败 check 数。 */
+int line_run_standalone(const char* name, int (*run)(LineCtx* ctx));
 
 /* === 逐跳日志 ===
  * line_hop  : 大标题，跳点编号自动递增 —— 每一"跳"就是数据穿过的一次算子

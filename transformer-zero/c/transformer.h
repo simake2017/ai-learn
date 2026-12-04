@@ -21,6 +21,13 @@
 #include <time.h>
 
 /* === 配置 === */
+#ifndef NUM_ACTIVATION_TENSORS
+/* 激活张量种类数：13 个前向张量 + 反向要用的 3 个快照
+ * （att_raw 投影前的注意力输出、fch_gelu 单独的 GELU 输出、x_hist 每层输入）。
+ * 外部一律用这个宏，不要再写字面量 13 —— 加一种张量就得全仓库改一遍。 */
+#define NUM_ACTIVATION_TENSORS 16
+#endif
+
 #ifndef NUM_PER_TENSORS
 #define NUM_PER_TENSORS 16
 #endif
@@ -86,15 +93,18 @@ typedef struct {
     float* qkv;         // (n_layer, B, T, 3C)    QKV 拼起来
     float* preatt;      // (n_layer, B, NH, T, T)  attention 分数
     float* att;         // (n_layer, B, NH, T, T)  attention 概率
-    float* att_out;     // (n_layer, B, T, C)     attn 输出
+    float* att_raw;     // (n_layer, B, T, C)     attn 原始输出（proj 之前，反向要用）
+    float* att_out;     // (n_layer, B, T, C)     attn 经 proj 之后
     float* residual2;   // (n_layer, B, T, C)     第一次残差后
     float* ln2;         // (n_layer, B, T, C)     MLP 前 LN 输出
-    float* fch;         // (n_layer, B, T, 4C)    MLP 第一层
+    float* fch;         // (n_layer, B, T, 4C)    MLP 第一层（GELU 之前，反向要用）
     float* fch_gelu;    // (n_layer, B, T, 4C)    GELU 后
     float* fcproj;      // (n_layer, B, T, C)     MLP 第二层
+    float* x_hist;      // ((n_layer+1), B, T, C) 每层输入快照；x_hist[L] = 最后一层输出
+                        //   （最终 LN 是原地写 x，不存快照反向就拿不到输入）
 
     // 最终
-    float* lnf;         // (B, T, C)               final LN 输出
+    float* lnf;         // (B, T, C)               final LN 输出（当前实现原地写 x）
 } Activations;
 
 /* === 完整 GPT 模型 === */
@@ -116,6 +126,10 @@ typedef struct {
     float* m_memory;
     float* v_memory;
 
+    // 反向专用暂存（不参与前向；gpt_backward 按 B/T 惰性扩容）
+    float* bwd_memory;
+    int num_bwd;
+
     int num_parameters;       // 参数总数
     int num_activations;      // 激活总数
 
@@ -125,6 +139,7 @@ typedef struct {
 /* === 初始化 / 内存管理 === */
 void config_init(Config* c);
 void config_small(Config* c);
+void gpt_build_with_config(GPT* model, Config cfg);
 void gpt_build_from_checkpoint(GPT* model, const char* checkpoint_path);
 void gpt_save_checkpoint(GPT* model, const char* checkpoint_path);
 void gpt_free(GPT* model);
@@ -132,9 +147,30 @@ void gpt_free(GPT* model);
 /* === Forward === */
 void gpt_forward(GPT* model, const int* inputs, const int* targets);
 
-/* === Autodiff（数值微分） === */
+/* === Autodiff（数值微分，作为解析梯度的对拍 oracle） === */
 void compute_numerical_grads(GPT* model, const int* inputs, const int* targets, float eps);
 void zero_grads(Grads* grads, int n);
+
+/* === 解析梯度（c/backward.c）===
+ * 调用顺序：gpt_forward → gpt_backward → adamw_step。
+ * gpt_backward 内部会先 zero_grads，梯度全部累加进 model->grads。 */
+void gpt_backward(GPT* model, const int* inputs, const int* targets);
+
+void matmul_backward(float* dinp, float* dweight, float* dbias,
+                     const float* dout, const float* inp, const float* weight,
+                     int B, int T, int C, int OC);
+void residual_backward(float* dinp1, float* dinp2, const float* dout, int N);
+void layernorm_backward(float* dinp, float* dweight, float* dbias,
+                        const float* dout, const float* inp, const float* weight,
+                        int B, int T, int C);
+void gelu_backward(float* dinp, const float* dout, const float* inp, int N);
+void attention_backward(float* dinp, const float* dout,
+                        const float* inp, const float* att,
+                        int B, int T, int C, int NH);
+void embedding_backward(float* dwte, float* dwpe, const float* dout,
+                        const int* inputs, int B, int T, int C);
+void softmax_crossentropy_backward(float* dlogits, const float* probs,
+                                   const int* targets, int B, int T, int V);
 
 /* === Optimizer === */
 typedef struct {

@@ -52,10 +52,10 @@ void run_train() {
     model.seq_len = T;
 
     // 分配激活（按实际 B, T）
-    int act_sizes[13] = {0};
+    int act_sizes[NUM_ACTIVATION_TENSORS] = {0};
     fill_in_activation_sizes(act_sizes, model.config, B, T);
     int total_acts = 0;
-    for (int i = 0; i < 13; i++) total_acts += act_sizes[i];
+    for (int i = 0; i < NUM_ACTIVATION_TENSORS; i++) total_acts += act_sizes[i];
     model.num_activations = total_acts;
     model.acts_memory = malloc_and_set_activations(&model.acts, act_sizes);
 
@@ -109,10 +109,10 @@ void run_generate() {
     model.batch_size = B;
     model.seq_len = T;
 
-    int act_sizes[13] = {0};
+    int act_sizes[NUM_ACTIVATION_TENSORS] = {0};
     fill_in_activation_sizes(act_sizes, model.config, B, T);
     int total_acts = 0;
-    for (int i = 0; i < 13; i++) total_acts += act_sizes[i];
+    for (int i = 0; i < NUM_ACTIVATION_TENSORS; i++) total_acts += act_sizes[i];
     model.num_activations = total_acts;
     model.acts_memory = malloc_and_set_activations(&model.acts, act_sizes);
 
@@ -189,10 +189,10 @@ void run_overfit() {
     model.batch_size = B;
     model.seq_len = T;
 
-    int act_sizes[13] = {0};
+    int act_sizes[NUM_ACTIVATION_TENSORS] = {0};
     fill_in_activation_sizes(act_sizes, model.config, B, T);
     int num_acts = 0;
-    for (int i = 0; i < 13; i++) num_acts += act_sizes[i];
+    for (int i = 0; i < NUM_ACTIVATION_TENSORS; i++) num_acts += act_sizes[i];
     model.num_activations = num_acts;
     model.acts_memory = malloc_and_set_activations(&model.acts, act_sizes);
 
@@ -318,10 +318,10 @@ void run_demo() {
     model.batch_size = B;
     model.seq_len = T;
 
-    int act_sizes[13] = {0};
+    int act_sizes[NUM_ACTIVATION_TENSORS] = {0};
     fill_in_activation_sizes(act_sizes, model.config, B, T);
     int num_acts = 0;
-    for (int i = 0; i < 13; i++) num_acts += act_sizes[i];
+    for (int i = 0; i < NUM_ACTIVATION_TENSORS; i++) num_acts += act_sizes[i];
     model.num_activations = num_acts;
     model.acts_memory = malloc_and_set_activations(&model.acts, act_sizes);
 
